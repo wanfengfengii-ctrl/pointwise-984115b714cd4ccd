@@ -47,6 +47,35 @@ OLD = [['a', 'b'], ['c', 'd'], ['e', 'f'], ['h', 'i']]
 NEW = [['a', 'b'], ['c', 'd'], ['e', 'g'], ['h', 'i']]
 
 
+def collect_timeline(call, session):
+    """Fetch every resume record one record per page."""
+    events, after = [], 0
+    while True:
+        page = call('GET', '/timeline', session_id=session, after=after, limit=1)
+        assert page['next_after'] == after + len(page['events']), page
+        events.extend(page['events'])
+        if not page['events']:
+            return events
+        after = page['next_after']
+
+
+def check_timeline(events, play_first, receipt, initial, final):
+    """The three records follow the session's actual commit order."""
+    assert [event['position'] for event in events] == [1, 2, 3], events
+    kinds = [event['kind'] for event in events]
+    assert kinds == (['publication', 'airing', 'publication'] if play_first
+                     else ['publication', 'publication', 'airing']), kinds
+    opening = events[0]
+    assert 'correction_id' not in opening and 'group_id' not in opening, opening
+    assert opening['release'] == initial, opening
+    published = events[1] if play_first is False else events[2]
+    assert published['correction_id'] == 'wall' and published['group_id'] == 'e', published
+    assert published['release'] == final, published
+    aired = events[1] if play_first else events[2]
+    assert aired['receipt'] == receipt, aired
+    return events
+
+
 def replay(base, gate, *, play_first, timeline=False):
     def call(method, route, **values):
         status, result = request_json(base, method, route, values)
@@ -102,15 +131,19 @@ def replay(base, gate, *, play_first, timeline=False):
     actuals = call('GET', '/actuals', session_id=session)['actuals']
     assert actual_order(actuals) == [[1, 'i']], actuals
     assert receipt == call('GET', '/result', session_id=session, cue_id='thanks')
-    return {'initial': initial, 'official_at_airing': at_air, 'final': final,
-            'actuals': actuals, 'receipt': receipt, 'confirmation': confirmed}
+    outcome = {'initial': initial, 'official_at_airing': at_air, 'final': final,
+               'actuals': actuals, 'receipt': receipt, 'confirmation': confirmed}
+    if timeline:
+        events = collect_timeline(call, session)
+        outcome['events'] = check_timeline(events, play_first, receipt, initial, final)
+    return outcome
 
 
-def run_order(play_first):
+def run_order(play_first, timeline=False):
     gate = PhaseGate()
     with TemporaryDirectory(prefix='lecture-timeline-example-') as directory:
         with running_http(directory, allow=gate) as base:
-            return replay(base, gate, play_first=play_first)
+            return replay(base, gate, play_first=play_first, timeline=timeline)
 
 
 def main():
@@ -119,11 +152,18 @@ def main():
     for field in ('initial', 'final', 'actuals', 'receipt', 'confirmation'):
         assert first[field] == second[field], field
     assert first['official_at_airing'] != second['official_at_airing']
+    resumed_first = run_order(True, timeline=True)
+    resumed_second = run_order(False, timeline=True)
+    for field in ('initial', 'final', 'actuals', 'receipt', 'confirmation'):
+        assert resumed_first[field] == resumed_second[field], field
+    assert resumed_first['official_at_airing'] != resumed_second['official_at_airing']
     print(json.dumps({
         'play_then_confirm': endpoints(first['official_at_airing']['pairs']),
         'confirm_then_play': endpoints(second['official_at_airing']['pairs']),
         'final': endpoints(first['final']['pairs']),
         'actuals': actual_order(first['actuals']),
+        'timeline_play_then_confirm': [event['kind'] for event in resumed_first['events']],
+        'timeline_confirm_then_play': [event['kind'] for event in resumed_second['events']],
     }, ensure_ascii=False))
     return 0
 

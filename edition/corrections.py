@@ -2,9 +2,10 @@ import json
 from dataclasses import dataclass
 
 from edition.pairings import PairChange, build_pairings, changed_groups, table_from_data
-from edition.releases import read_release, save_confirmed_table
+from edition.releases import Release, read_release, save_confirmed_table
 from script.intake import transaction
 from script.sources import Fault
+from timeline.journal import commit_order, record_publication
 
 
 @dataclass(frozen=True)
@@ -79,23 +80,27 @@ def register_correction(db, session_id, correction_id, candidate, require_open):
 def _confirm(db, request, group, outcome):
     if outcome['status'] not in ('applied', 'kept') or outcome != group.outcome(outcome['status']):
         raise RuntimeError('site outcome does not match its proposal')
-    with transaction(db):
-        current = read_correction(db, request.session_id, request.correction_id)
-        if group.group_id in current.confirmed:
-            if current.confirmed[group.group_id] != outcome:
-                raise RuntimeError('site outcome changed')
-            return
-        release = read_release(db, request.session_id)
-        if group.affected(release.pairs) != group.before:
-            raise RuntimeError('confirmed table diverged during correction')
-        if outcome['status'] == 'applied':
-            pairs = group.replace(release.pairs, table_from_data(outcome['pairs']))
-            save_confirmed_table(db, request.session_id, pairs)
-        results = {**current.confirmed, group.group_id: outcome}
-        db.execute('''
-            UPDATE corrections SET confirmed = ?, complete = ?
-            WHERE session_id = ? AND correction_id = ?
-        ''', (json.dumps(results), int(len(results) == len(current.groups)), request.session_id, request.correction_id))
+    with commit_order():
+        with transaction(db):
+            current = read_correction(db, request.session_id, request.correction_id)
+            if group.group_id in current.confirmed:
+                if current.confirmed[group.group_id] != outcome:
+                    raise RuntimeError('site outcome changed')
+                return
+            release = read_release(db, request.session_id)
+            if group.affected(release.pairs) != group.before:
+                raise RuntimeError('confirmed table diverged during correction')
+            if outcome['status'] == 'applied':
+                pairs = group.replace(release.pairs, table_from_data(outcome['pairs']))
+                save_confirmed_table(db, request.session_id, pairs)
+                publication = Release(request.session_id, release.proof_id, pairs)
+                record_publication(db, request.session_id, publication.as_dict(),
+                                   request.correction_id, group.group_id)
+            results = {**current.confirmed, group.group_id: outcome}
+            db.execute('''
+                UPDATE corrections SET confirmed = ?, complete = ?
+                WHERE session_id = ? AND correction_id = ?
+            ''', (json.dumps(results), int(len(results) == len(current.groups)), request.session_id, request.correction_id))
 
 
 def correct(db, session_id, correction_id, candidate, *, require_open, submit_group, lookup_group):

@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 from edition.pairings import Pairing
 from script.revisions import LineRevision
+from timeline.journal import record_airing
 
 
 @dataclass(frozen=True)
@@ -66,6 +67,7 @@ def record_played(db, cue, pair):
     ''', (cue.session_id, sequence, cue.cue_id, pair.pair_id, json.dumps(pair.as_dict()), line.line_id, line.language))
     receipt = FirstReceipt(AiringRecord(cue.session_id, cue.cue_id, sequence, pair, line))
     _remember_result(db, cue, receipt.as_dict())
+    record_airing(db, cue.session_id, receipt.as_dict())
     return receipt
 
 
